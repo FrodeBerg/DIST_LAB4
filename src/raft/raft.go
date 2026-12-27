@@ -38,7 +38,8 @@ import (
 // in part 2D you'll want to send other kinds of messages (e.g.,
 // snapshots) on the applyCh, but set CommandValid to false for these
 // other uses.
-const debug = false
+const debugA = false
+const debugB = false
 
 type ApplyMsg struct {
 	CommandValid bool
@@ -92,6 +93,7 @@ type Raft struct {
 	// Look at the paper's Figure 2 for a description of what
 	// state a Raft server must maintain.
 
+	applyChannel chan ApplyMsg
 }
 
 // return currentTerm and whether this server
@@ -172,7 +174,7 @@ func (rf *Raft) RequestVote(args *RequestVoteArgs, reply *RequestVoteReply) {
 	// Your code here (2A, 2B).
 	rf.mu.Lock()
 	defer rf.mu.Unlock()
-	if debug {
+	if debugA {
 		fmt.Printf("RequestVote || Raft ID: %v, Candidate ID: %v \n", rf.me, args.CandidateId)
 	}
 	// Fortsätt endast om term är samma
@@ -227,22 +229,58 @@ type AppendEntriesReply struct {
 func (rf *Raft) AppendEntries(args *AppendEntriesArgs, reply *AppendEntriesReply) {
 	rf.mu.Lock()
 	defer rf.mu.Unlock()
-	if debug {
+	if debugA {
 		fmt.Printf("AppendEntries || Raft ID: %v, Leader ID: %v \n", rf.me, args.LeaderId)
 	}
 	reply.Term = rf.currentTerm
 	reply.Success = false
 	if args.Term < rf.currentTerm {
+		// §5.1
 		return
 	}
-
-	//if args.Term > rf.currentTerm {
-	//	rf.currentTerm = args.Term
-	//	rf.votedFor = -1
-	//}
+	// kanske inte behövs
+	if args.Term > rf.currentTerm {
+		rf.currentTerm = args.Term
+		rf.votedFor = -1
+	}
+	reply.Term = rf.currentTerm
 	rf.state = Follower
 	rf.resetTimeout()
-	reply.Term = rf.currentTerm
+
+	// §5.3
+	if args.PrevLogIndex > len(rf.logs) {
+		return
+	}
+	// §5.3
+	if args.PrevLogIndex > 0 && args.PrevLogTerm != rf.logs[args.PrevLogIndex-1].Term {
+		return
+	}
+	// 3. och 4.
+	for i, entry := range args.Entries {
+		logIndex := args.PrevLogIndex + i
+		if logIndex < len(rf.logs) {
+			if rf.logs[logIndex].Term != entry.Term {
+				rf.logs = append(rf.logs[:logIndex], args.Entries[i:]...)
+				break
+			}
+		} else {
+			rf.logs = append(rf.logs, args.Entries[i:]...)
+			break
+		}
+	}
+
+	// 5.
+	if args.LeaderCommit > rf.commitIndex {
+		lastNewEntryIndex := args.PrevLogIndex + len(args.Entries)
+		newCommitIndex := args.LeaderCommit
+		if lastNewEntryIndex < newCommitIndex {
+			newCommitIndex = lastNewEntryIndex
+		}
+		if newCommitIndex > rf.commitIndex {
+			rf.commitIndex = newCommitIndex
+		}
+	}
+
 	reply.Success = true
 }
 
@@ -296,13 +334,20 @@ func (rf *Raft) sendAppendEntries(server int, args *AppendEntriesArgs, reply *Ap
 // term. the third return value is true if this server believes it is
 // the leader.
 func (rf *Raft) Start(command interface{}) (int, int, bool) {
-	index := -1
-	term := -1
-	isLeader := true
 
 	// Your code here (2B).
+	rf.mu.Lock()
+	defer rf.mu.Unlock()
 
-	return index, term, isLeader
+	index := rf.commitIndex
+	term := rf.currentTerm
+	isLeader := rf.state == Leader
+
+	if !isLeader {
+		return index, term, isLeader
+	}
+	rf.logs = append(rf.logs, LogEntry{command, term})
+	return len(rf.logs), term, isLeader
 }
 
 // the tester doesn't halt goroutines created by Raft after each test,
@@ -330,8 +375,8 @@ func (rf *Raft) resetTimeout() {
 	rf.electionTimeOut = ms
 }
 
-// Leader skickar append entries (kanske vill ändra namn till nåt bättre)
-func (rf *Raft) appendEntries() {
+// Leader skickar append entries
+func (rf *Raft) leaderHeartbeat() {
 	rf.mu.Lock()
 	if rf.state != Leader {
 		rf.mu.Unlock()
@@ -339,9 +384,21 @@ func (rf *Raft) appendEntries() {
 	}
 	me := rf.me
 	currentTerm := rf.currentTerm
+	lastLogIndex := len(rf.logs)
+	lastLogTerm := 0
+	if lastLogIndex > 0 {
+		lastLogTerm = rf.logs[lastLogIndex-1].Term
+	}
+	leaderCommit := rf.commitIndex
 	rf.mu.Unlock()
 
-	args := AppendEntriesArgs{Term: currentTerm, LeaderId: me}
+	args := AppendEntriesArgs{
+		Term:         currentTerm,
+		LeaderId:     me,
+		PrevLogIndex: lastLogIndex,
+		PrevLogTerm:  lastLogTerm,
+		LeaderCommit: leaderCommit,
+	}
 	for i := 0; i < len(rf.peers); i++ {
 		if i == me {
 			continue
@@ -379,7 +436,7 @@ func (rf *Raft) checkElection() {
 		rf.votedFor = rf.me
 		lastLogIndex := len(rf.logs)
 		lastLogTerm := 0
-		if debug {
+		if debugA {
 			fmt.Printf("Election started by Raft ID: %v \n", rf.me)
 		}
 		if lastLogIndex > 0 {
@@ -444,7 +501,7 @@ func (rf *Raft) checkElection() {
 			rf.mu.Lock()
 			if rf.currentTerm == currentTerm && rf.state == Candidate {
 				rf.state = Leader
-				if debug {
+				if debugA {
 					fmt.Printf("New leader ID: %v \n", rf.me)
 				}
 				rf.nextIndex = make([]int, len(rf.peers)) // osäker på dessa
@@ -463,16 +520,40 @@ func (rf *Raft) checkElection() {
 
 func (rf *Raft) ticker() {
 	for rf.killed() == false {
-
 		// Your code here (2A)
 		// Check if a leader election should be started.
 		rf.checkElection()
 
-		rf.appendEntries()
+		rf.leaderHeartbeat()
 		// pause for a random amount of time between 100 and 250
 		// milliseconds.
 		ms := 100 + (rand.Int63() % 150)
 		time.Sleep(time.Duration(ms) * time.Millisecond)
+	}
+}
+
+func (rf *Raft) applyMsg() {
+	for !rf.killed() {
+		rf.mu.Lock()
+		if rf.lastApplied < rf.commitIndex {
+			index := rf.lastApplied + 1
+			entry := rf.logs[index-1]
+			msg := ApplyMsg{
+				CommandValid: true,
+				Command:      entry.Command,
+				CommandIndex: index,
+			}
+			rf.mu.Unlock()
+
+			rf.applyChannel <- msg
+
+			rf.mu.Lock()
+			rf.lastApplied = index
+			rf.mu.Unlock()
+			continue
+		}
+		rf.mu.Unlock()
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -496,11 +577,13 @@ func Make(peers []*labrpc.ClientEnd, me int,
 	rf.votedFor = -1
 	rf.resetTimeout()
 	rf.state = Follower
+	rf.applyChannel = applyCh
 	// initialize from state persisted before a crash
 	rf.readPersist(persister.ReadRaftState())
 
 	// start ticker goroutine to start elections
 	go rf.ticker()
+	go rf.applyMsg()
 
 	return rf
 }
