@@ -19,6 +19,7 @@ package raft
 
 import (
 	//	"bytes"
+	"fmt"
 	"math/rand"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,8 @@ import (
 // in part 2D you'll want to send other kinds of messages (e.g.,
 // snapshots) on the applyCh, but set CommandValid to false for these
 // other uses.
+const debug = false
+
 type ApplyMsg struct {
 	CommandValid bool
 	Command      interface{}
@@ -169,7 +172,9 @@ func (rf *Raft) RequestVote(args *RequestVoteArgs, reply *RequestVoteReply) {
 	// Your code here (2A, 2B).
 	rf.mu.Lock()
 	defer rf.mu.Unlock()
-
+	if debug {
+		fmt.Printf("RequestVote || Raft ID: %v, Candidate ID: %v \n", rf.me, args.CandidateId)
+	}
 	// Fortsätt endast om term är samma
 	if args.Term < rf.currentTerm {
 		reply.VoteGranted = false
@@ -222,7 +227,9 @@ type AppendEntriesReply struct {
 func (rf *Raft) AppendEntries(args *AppendEntriesArgs, reply *AppendEntriesReply) {
 	rf.mu.Lock()
 	defer rf.mu.Unlock()
-
+	if debug {
+		fmt.Printf("AppendEntries || Raft ID: %v, Leader ID: %v \n", rf.me, args.LeaderId)
+	}
 	reply.Term = rf.currentTerm
 	reply.Success = false
 	if args.Term < rf.currentTerm {
@@ -372,6 +379,9 @@ func (rf *Raft) checkElection() {
 		rf.votedFor = rf.me
 		lastLogIndex := len(rf.logs)
 		lastLogTerm := 0
+		if debug {
+			fmt.Printf("Election started by Raft ID: %v \n", rf.me)
+		}
 		if lastLogIndex > 0 {
 			lastLogTerm = rf.logs[lastLogIndex-1].Term
 		}
@@ -434,6 +444,9 @@ func (rf *Raft) checkElection() {
 			rf.mu.Lock()
 			if rf.currentTerm == currentTerm && rf.state == Candidate {
 				rf.state = Leader
+				if debug {
+					fmt.Printf("New leader ID: %v \n", rf.me)
+				}
 				rf.nextIndex = make([]int, len(rf.peers)) // osäker på dessa
 				rf.matchIndex = make([]int, len(rf.peers))
 				for i := range rf.nextIndex {
